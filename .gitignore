@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.aws-sam/
+samconfig.toml
+frontend/node_modules/
+frontend/dist/
+.env
+.env.local
+*.zip
+/.freebuff/
+/Winter-Window-Build-Guides/

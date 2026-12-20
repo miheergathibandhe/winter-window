@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Winter Window - Serverless fog/PM2.5 commute planner with OpenAQ anchoring, DynamoDB board cache, and SNS alerts
+
+Parameters:
+  CacheTtlSeconds:
+    Type: Number
+    Default: 1800
+    Description: DynamoDB cache TTL in seconds (default 30 minutes)
+  OpenAqApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Optional free OpenAQ v3 API key for live Indian ground-station PM2.5 anchoring
+
+Resources:
+  WinterWindowApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+      RouteSettings:
+        'POST /alerts/subscribe':
+          ThrottlingBurstLimit: 5
+          ThrottlingRateLimit: 1
+        'POST /alerts/test':
+          ThrottlingBurstLimit: 5
+          ThrottlingRateLimit: 1
+
+  WinterWindowCacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  WinterWindowAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Winter Window Fog and Smog Alerts
+
+  WinterWindowFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/src/
+      Handler: handler.lambda_handler
+      Runtime: python3.12
+      Timeout: 20
+      MemorySize: 256
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref WinterWindowCacheTable
+          CACHE_TTL_SECONDS: !Ref CacheTtlSeconds
+          SNS_TOPIC_ARN: !Ref WinterWindowAlertsTopic
+          OPENAQ_API_KEY: !Ref OpenAqApiKey
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WinterWindowCacheTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sns:Publish
+                - sns:Subscribe
+              Resource: !Ref WinterWindowAlertsTopic
+      Events:
+        HealthRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WinterWindowApi
+            Path: /health
+            Method: GET
+        CitiesRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WinterWindowApi
+            Path: /cities
+            Method: GET
+        ForecastRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WinterWindowApi
+            Path: /forecast
+            Method: GET
+        BoardRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WinterWindowApi
+            Path: /board
+            Method: GET
+        AlertsSubscribeRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WinterWindowApi
+            Path: /alerts/subscribe
+            Method: POST
+        AlertsTestRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WinterWindowApi
+            Path: /alerts/test
+            Method: POST
+        PrewarmSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(30 minutes)
+            Description: Pre-warm 12 Indian cities in DynamoDB, compute forecast drift, and publish severe SNS alerts
+            Input: '{"source": "aws.events", "action": "prewarm", "publishAlert": true}'
+
+Outputs:
+  ApiEndpointUrl:
+    Description: API Gateway HTTP API endpoint URL (set as VITE_API_BASE_URL in Amplify)
+    Value: !Sub 'https://${WinterWindowApi}.execute-api.${AWS::Region}.amazonaws.com'
+  CacheTableName:
+    Description: DynamoDB cache table name
+    Value: !Ref WinterWindowCacheTable
+  AlertsTopicArn:
+    Description: Amazon SNS topic ARN for fog and smog alerts
+    Value: !Ref WinterWindowAlertsTopic
+  LambdaFunctionName:
+    Description: Lambda function name for CloudWatch logs
+    Value: !Ref WinterWindowFunction
